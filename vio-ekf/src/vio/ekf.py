@@ -1,14 +1,15 @@
-"""Error-state EKF (Solà 2017). State layout: docs/state_definition.md.
+"""EKF on the planar 4-state vehicle model. State layout: docs/state_definition.md.
 
-Nominal state (16): p(3), v(3), q(4), b_a(3), b_w(3). Gravity is a known constant.
-Error state (15):   dp, dv, dtheta, db_a, db_w.
+State (4): x, y, psi (heading, rad, wrapped to (-pi, pi]), v (forward speed).
+Inputs (2): IMU forward specific force a_m (body x) and yaw rate w_m (body z). No biases.
 
 Planned pieces:
-- predict: nominal integration; error-state Jacobians F_x, F_i (G); Q_i from IMU noise
+- predict: Euler step of x' = v cos psi, y' = v sin psi, psi' = w, v' = a;
+  Jacobians F (4x4) and G (4x2); Q = diag(sigma_a^2, sigma_w^2) from the IMU noise
   densities and dt; P <- F P F^T + G Q G^T
-- update (per landmark observation): predicted pixel, Jacobian H = H_x X_dx,
-  innovation, Mahalanobis gating (chi^2, 2 dof), Joseph-form covariance update
-- injection: x <- x (+) dx; reset: P <- G_reset P G_reset^T
+- update (per landmark observation): lift to 3D pose (roll = pitch = 0, z = z0),
+  predicted pixel, Jacobian H (2x4), innovation, Mahalanobis gating (chi^2, 2 dof),
+  Joseph-form covariance update; wrap psi after the update
 - keep P symmetric; log innovations and NIS for consistency checks
 
 TODO: implement; derivations go in docs/derivations/.

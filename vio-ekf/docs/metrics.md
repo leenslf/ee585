@@ -2,12 +2,13 @@
 
 | Metric | Definition | Use |
 |---|---|---|
-| NEES | `ε_k = e_kᵀ P_k⁻¹ e_k`, e = 15-dim error (rotation via Log) | consistency |
-| ANEES | mean of NEES over M Monte Carlo runs; 95 % χ² bounds for M·15 dof, divided by M | consistency |
+| NEES | `ε_k = e_kᵀ P_k⁻¹ e_k`, e = `[x̂−x, ŷ−y, wrap(ψ̂−ψ), v̂−v]` (4 dof) | consistency |
+| ANEES | mean of NEES over M Monte Carlo runs; 95 % χ² bounds for M·4 dof, divided by M | consistency |
 | NIS | `νᵀ S⁻¹ ν` per observation (2 dof) | measurement model check |
-| ±3σ | error per component vs `3√P_ii` | visual consistency |
-| ATE | RMSE of position after alignment (evo `evo_ape`) | accuracy |
+| ±3σ | error in x, y, ψ, v vs `3√P_ii` | visual consistency |
+| ATE | RMSE of xy position after alignment (evo `evo_ape`) | accuracy |
 | RPE | relative error over fixed distances (evo `evo_rpe`) | drift |
 
 Alignment for ATE/RPE: none for CARLA recordings (filter is initialised in the world
-frame); SE(3) Umeyama for EuRoC/TUM-VI. State which one in every figure caption.
+frame); SE(3) Umeyama for EuRoC/TUM-VI. The estimate is lifted to 3D for evo
+(z = z₀, roll = pitch = 0); report only planar (xy) errors. State which one in every figure caption.

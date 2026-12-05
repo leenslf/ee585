@@ -1,0 +1,10 @@
+# EKF settings, planar 4-state model x, y, psi, v (docs/state_definition.md).
+init:
+  from_ground_truth: true            # initial state x, y, psi, v
+  sigma: {xy: 0.1, psi_deg: 1.0, v: 0.1}
+  z0_from_ground_truth: true         # fixed body height used to lift the pose to 3D
+noise_scale: {imu: 1.0, pixel: 1.0}  # >1 inflates the sensor-config values
+update:
+  covariance_form: joseph
+  gating: {enabled: true, chi2_prob: 0.99}   # 2 dof per observation
+  min_landmarks_per_frame: 1

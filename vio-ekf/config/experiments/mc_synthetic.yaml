@@ -4,7 +4,7 @@ name: mc_synthetic
 sequence: data/carla/town03_loop
 trajectory: config/trajectories/town03_loop.yaml
 sensors: config/sensors/carla_rig.yaml
-filter: config/filter/eskf_default.yaml
+filter: config/filter/ekf_default.yaml
 measurements:
   source: synthetic        # synthetic | detected
 estimators: [ekf, imu_only, vision_only]

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "vio-ekf"
 version = "0.1.0"
-description = "Error-state EKF fusing IMU with camera observations of known landmarks (CARLA recordings)."
+description = "EKF on a planar 4-state vehicle model (x, y, heading, speed) fusing IMU with camera observations of known landmarks (CARLA recordings)."
 requires-python = ">=3.10,<3.11"  # VERIFY: must match the Python in Dockerfile.dev (carla wheel availability)
 # Runtime dependencies are pinned in docker/requirements.txt (single source).
 dependencies = []

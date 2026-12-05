@@ -1,7 +1,9 @@
 # vio-ekf
 
-Error-state EKF fusing an IMU with camera observations of known 3D landmarks
-(Hamilton quaternions, Solà 2017). All trajectories come from CARLA, recorded once per
+EKF on a planar vehicle model with 4 states: position `x, y` (m, world frame), heading
+`ψ` (rad, from the world x-axis) and forward speed `v` (m/s). IMU forward acceleration
+and yaw rate drive the prediction; camera observations of known 3D landmarks drive the
+update (see `docs/state_definition.md`). All trajectories come from CARLA, recorded once per
 trajectory. There is no other data source. IMU and landmark measurements are generated
 offline from the CARLA ground truth.
 

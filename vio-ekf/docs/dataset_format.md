@@ -15,8 +15,11 @@ data/<source>/<sequence>/mav0/
 All timestamps: int64 nanoseconds. Header lines start with `#`.
 
 - `imu0/data.csv`: `#timestamp [ns], w_RS_S_x [rad s^-1], w_RS_S_y, w_RS_S_z, a_RS_S_x [m s^-2], a_RS_S_y, a_RS_S_z`
+  (all 6 axes written; the filter reads `a_RS_S_x` and `w_RS_S_z`)
 - `cam0/data.csv`: `#timestamp [ns], filename`
 - `state_groundtruth_estimate0/data.csv`: `#timestamp, p_RS_R_x [m], p_RS_R_y, p_RS_R_z, q_RS_w [], q_RS_x, q_RS_y, q_RS_z, v_RS_R_x [m s^-1], v_RS_R_y, v_RS_R_z, b_w_RS_S_x [rad s^-1], b_w_RS_S_y, b_w_RS_S_z, b_a_RS_S_x [m s^-2], b_a_RS_S_y, b_a_RS_S_z`
+  (full 3D truth; bias columns are 0 because no bias is simulated. The 4-state truth
+  x, y, ψ, v is derived from it as in `docs/state_definition.md`)
 - `landmarks0/map.csv` (ours): `id, x [m], y [m], z [m], class`
 - `landmarks0/data.csv` (ours): `#timestamp [ns], landmark_id, u [px], v [px]`;
   a `source` field (`detected` = front end on CARLA images, `synthetic` = projection of

@@ -1,7 +1,8 @@
-"""IMU-only strapdown dead-reckoning baseline.
+"""IMU-only dead-reckoning baseline.
 
-Integrates the same nominal-state kinematics as ekf.py (no updates), from the
-GT initial state. Shows unbounded drift; used as a lower bound in comparisons.
+Integrates the same 4-state process model as ekf.py (x, y, psi, v from a_x and w_z;
+no updates), from the GT initial state. Shows unbounded drift; used as a lower bound
+in comparisons.
 
-TODO: implement (reuse the nominal propagation from ekf.py).
+TODO: implement (reuse the prediction step from ekf.py).
 """
