@@ -11,5 +11,5 @@ Planned contents:
 - conversions to/from scipy Rotation (scipy uses [x, y, z, w]: convert explicitly)
 - CARLA (left-handed, degrees) <-> our right-handed frame; see docs/conventions.md
 
-TODO: implement; unit tests in tests/test_quaternion.py.
+TODO: implement.
 """

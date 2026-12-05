@@ -20,7 +20,7 @@
 
 **CARLA is left-handed** (x forward, y right, z up; rotations in degrees). Convert on
 recording: flip y (`y → -y`); roll and yaw change sign, pitch keeps its sign. All files
-on disk are in our frames. Tested in `tests/test_quaternion.py`.
+on disk are in our frames.
 
 ## Transforms
 `T_AB` maps points from frame B to frame A: `p_A = R_AB p_B + t_AB`.
