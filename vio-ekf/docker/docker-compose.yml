@@ -1,0 +1,47 @@
+# Run from the docker/ folder (so docker/.env is picked up), or from the repo root with
+#   docker compose -f docker/docker-compose.yml ...
+name: vio-ekf
+
+services:
+  dev:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+      args:
+        CARLA_VERSION: ${CARLA_VERSION}
+        USER_UID: ${HOST_UID:-1000}
+        USER_GID: ${HOST_GID:-1000}
+    image: vio-ekf-dev:carla-${CARLA_VERSION}
+    working_dir: /workspace
+    volumes:
+      - ..:/workspace
+      - ${DATA_DIR:-../data}:/workspace/data
+      - ${RESULTS_DIR:-../results}:/workspace/results
+    environment:
+      CARLA_HOST: ${CARLA_HOST:-carla-server}
+      CARLA_PORT: "2000"
+    ports:
+      - "8888:8888"   # jupyter lab --ip 0.0.0.0 --no-browser
+    stdin_open: true
+    tty: true
+    command: ["sleep", "infinity"]   # keeps the container alive for the devcontainer
+
+  carla-server:
+    image: carlasim/carla:${CARLA_VERSION}
+    profiles: ["gpu"]
+    # Off-screen rendering (NOT -no-rendering-mode): cameras must render.
+    # VERIFY: entrypoint path and flags for the 0.9.15 image (-RenderOffScreen, -nosound, -carla-rpc-port).
+    command: ["/bin/bash", "./CarlaUE4.sh", "-RenderOffScreen", "-nosound", "-carla-rpc-port=2000"]
+    ports:
+      - "2000-2002:2000-2002"
+    environment:
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: all
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    # VERIFY: whether the host needs NVIDIA Container Toolkit >= a specific version for Vulkan in this image.

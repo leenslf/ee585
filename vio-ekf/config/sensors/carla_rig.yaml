@@ -1,0 +1,24 @@
+# Sensor rig: IMU noise model (generated offline) + camera. Units: SI, pixels.
+imu:
+  rate_hz: 200
+  # Continuous-time densities (ADIS16448-like, same as EuRoC imu0/sensor.yaml)
+  gyroscope_noise_density: 1.6968e-04     # rad/s/sqrt(Hz)
+  gyroscope_random_walk: 1.9393e-05       # rad/s^2/sqrt(Hz)
+  accelerometer_noise_density: 2.0e-03    # m/s^2/sqrt(Hz)
+  accelerometer_random_walk: 3.0e-03      # m/s^3/sqrt(Hz)
+  initial_bias_std: {accel: 0.05, gyro: 0.005}
+  T_BS: identity                          # IMU frame == body frame
+
+camera:
+  rate_hz: 20
+  width: 1280
+  height: 720
+  fov_deg: 90                             # CARLA RGB attribute; fx = width / (2 tan(fov/2))
+  pixel_noise_std: 1.0                    # synthetic source only
+  max_range_m: 60.0
+  # Camera pose in body frame (our convention, docs/conventions.md)
+  T_BC:
+    translation: [1.5, 0.0, 1.6]
+    rpy_deg: [0.0, 0.0, 0.0]
+  record_depth: false
+  record_instance_segmentation: false

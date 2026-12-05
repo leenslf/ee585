@@ -1,0 +1,13 @@
+# Pinned Python dependencies for the dev image.
+# NOTE: the CARLA client is NOT listed here. It is installed in Dockerfile.dev as
+#   pip install carla==${CARLA_VERSION}
+# so the client and the server image tag share one variable (docker/.env).
+numpy==1.26.4
+scipy==1.11.4
+matplotlib==3.8.4
+pandas==2.2.2
+pyyaml==6.0.1
+opencv-python-headless==4.9.0.80
+evo==1.28.0  # VERIFY: version exists and its numpy/scipy/matplotlib constraints resolve with the pins above
+pytest==8.2.2
+jupyter==1.0.0
