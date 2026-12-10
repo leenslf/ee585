@@ -1,0 +1,18 @@
+*Leen*
+
+_10.12.2026_
+- [x] sensors.py : get landmark database and camera matrix, get pixel coordinates, and add gaussian noise. 
+Sensors as of now expects the following from dataset: 1. landmark dictionary(id of landmark -> world coords) 2. uv and ids from each frame 3. camera matrix
+- [x] vision_only.py : find landmarks in world & pixel coords, solve PnP,  find car pose in the world, get our interest pose (x, y , heading).
+- [x] frontend.py : deleted this file, added the intended content to sensors.py instead. 
+- [ ] open question: sensors.py detected source section
+- [ ] ekf.py :
+- [ ] run.py : 
+- [ ] open question: how will vision only experiment be conducted? 
+
+*Basel*
+- [ ] sensors.py: imu section.
+- [ ] open question: dataset  
+
+*Open items*
+-[ ]  open question: metrics and benchmarks
