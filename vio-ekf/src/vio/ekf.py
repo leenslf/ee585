@@ -1,15 +1,16 @@
-"""EKF on the planar 4-state vehicle model. State layout: docs/state_definition.md.
+"""EKF on the planar 6-state vehicle model. State layout: docs/state_definition.md.
 
-State (4): x, y, psi (heading, rad, wrapped to (-pi, pi]), v (forward speed).
-Inputs (2): IMU forward specific force a_m (body x) and yaw rate w_m (body z). No biases.
+State (6): x, y, psi (heading, rad, wrapped to (-pi, pi]), vx, vy (body-frame forward
+and lateral speed), w (yaw rate). IMU: a_x, a_y (specific force, body), w_z. No biases.
 
 Planned pieces:
-- predict: Euler step of x' = v cos psi, y' = v sin psi, psi' = w, v' = a;
-  Jacobians F (4x4) and G (4x2); Q = diag(sigma_a^2, sigma_w^2) from the IMU noise
-  densities and dt; P <- F P F^T + G Q G^T
+- predict: kinematics x' = vx cos psi - vy sin psi, y' = vx sin psi + vy cos psi,
+  psi' = w, vx' = a_x + w vy, vy' = a_y - w vx; Jacobian F (6x6); P <- F P F^T + (process noise)
+  OPEN: how the IMU enters (inputs vs updates), model for w', G and Q
+  (docs/state_definition.md)
 - update (per landmark observation): lift to 3D pose (roll = pitch = 0, z = z0),
-  predicted pixel, Jacobian H (2x4), innovation, Mahalanobis gating (chi^2, 2 dof),
-  Joseph-form covariance update; wrap psi after the update
+  predicted pixel, Jacobian H (2x6; zero in the vx, vy, w columns), innovation,
+  Mahalanobis gating (chi^2, 2 dof), Joseph-form covariance update; wrap psi after the update
 - keep P symmetric; log innovations and NIS for consistency checks
 
 TODO: implement; derivations go in docs/derivations/.
