@@ -60,5 +60,5 @@ x, y, ψ are non-zero (a single image does not see velocity or yaw rate).
 Derived from the 3D ground truth on disk (`docs/dataset_format.md`):
 `x, y` = `p_RS_R_x, p_RS_R_y`; `ψ` = yaw of `q_WB` (`atan2(R₁₀, R₀₀)`);
 `[vx, vy]` = first two entries of `R_z(ψ)ᵀ v_W` (world velocity rotated into the heading);
-`ω` = body z angular rate from the GT orientation (`sensors.angular_rate_from_gt`),
+`ω` = body z angular rate from the GT orientation (`imu.angular_rate_from_gt`),
 equal to `ψ̇` on flat ground.

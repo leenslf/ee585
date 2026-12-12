@@ -1,36 +1,66 @@
-# Dataset format (EuRoC ASL layout)
+# Dataset format
+
+One recording = one folder, EuRoC layout:
 
 ```
-data/<source>/<sequence>/mav0/
-├── imu0/              data.csv, sensor.yaml
-├── cam0/              data.csv, data/<t_ns>.png, sensor.yaml
-├── depth0/            (optional, ours) same layout as cam0, 16-bit PNG in mm
-├── seg0/              (optional, ours) same layout as cam0, instance segmentation
+data/carla/<sequence>/mav0/
+├── imu0/                         data.csv, sensor.yaml
+├── cam0/                         data.csv, data/<t_ns>.png, sensor.yaml
 ├── state_groundtruth_estimate0/  data.csv
-└── landmarks0/        (ours) map.csv, data.csv
+└── landmarks0/                   map.csv
 ```
-`<source>` ∈ `carla`, `euroc`, `tumvi`. All our trajectories are CARLA recordings.
 
-## Columns
-All timestamps: int64 nanoseconds. Header lines start with `#`.
+Timestamps on disk are int64 nanoseconds; the loader converts them to seconds.
+Header lines start with `#`.
+Everything is in OUR world frame (right-handed, z up, `docs/conventions.md`), converted
+from CARLA when recorded.
 
-- `imu0/data.csv`: `#timestamp [ns], w_RS_S_x [rad s^-1], w_RS_S_y, w_RS_S_z, a_RS_S_x [m s^-2], a_RS_S_y, a_RS_S_z`
-  (all 6 axes written; the filter reads `a_RS_S_x`, `a_RS_S_y` and `w_RS_S_z`)
-- `cam0/data.csv`: `#timestamp [ns], filename`
-- `state_groundtruth_estimate0/data.csv`: `#timestamp, p_RS_R_x [m], p_RS_R_y, p_RS_R_z, q_RS_w [], q_RS_x, q_RS_y, q_RS_z, v_RS_R_x [m s^-1], v_RS_R_y, v_RS_R_z, b_w_RS_S_x [rad s^-1], b_w_RS_S_y, b_w_RS_S_z, b_a_RS_S_x [m s^-2], b_a_RS_S_y, b_a_RS_S_z`
-  (full 3D truth; bias columns are 0 because no bias is simulated. The 6-state truth
-  x, y, ψ, vx, vy, ω is derived from it as in `docs/state_definition.md`)
-- `landmarks0/map.csv` (ours): `id, x [m], y [m], z [m], class`
-- `landmarks0/data.csv` (ours): `#timestamp [ns], landmark_id, u [px], v [px]`;
-  a `source` field (`detected` = front end on CARLA images, `synthetic` = projection of
-  CARLA landmarks + pixel noise) is recorded in `landmarks0/sensor.yaml`.
+Each file below says what is on disk and what the loader turns it into. Every run
+(EKF, vision-only, scripts) uses the loaded form.
 
-VERIFY: EuRoC header spellings above against a downloaded sequence; TUM-VI uses
-`mocap0/` instead of `state_groundtruth_estimate0/` and has no velocity/bias columns.
+## IMU: `imu0/data.csv`
 
-## sensor.yaml
-EuRoC style: `T_BS` (4×4 row-major, `data:` list), `rate_hz`, camera `intrinsics
-[fu, fv, cu, cv]`, `resolution`, `distortion_model`, IMU noise densities.
+On disk: `timestamp, w_x, w_y, w_z [rad/s], a_x, a_y, a_z [m/s²]` (body frame, no bias).
+The filter uses `a_x`, `a_y`, `w_z`.
 
-## Rules
-Ground truth is read only by `metrics.py` (and optional initialisation). CARLA sequences store the RNG seed in `landmarks0/sensor.yaml` and `imu0/sensor.yaml`.
+Loaded as: not decided yet (Basel).
+
+## Camera: `cam0/data.csv`, `cam0/sensor.yaml`
+
+On disk: `timestamp, filename`; images in `cam0/data/`. `sensor.yaml` has
+`intrinsics [fu, fv, cu, cv]`, `resolution` and `T_BS` (camera pose in body, 4×4).
+
+Loaded as:
+- `t_cam` (N,): camera times [s]
+- `images` (N,): image paths, in the order of `t_cam` (read as RGB; OpenCV gives BGR)
+- `camera`: dict with
+  - `K = [[fu, 0, cu], [0, fv, cv], [0, 0, 1]]`
+  - `R_BC, t_BC` from `T_BS`. The camera frame is x right, y down, z forward, so `R_BC`
+    is not the identity even for a forward-facing camera.
+  - `width, height` from `resolution`; `max_range_m` from the sensor config
+
+## Ground truth: `state_groundtruth_estimate0/data.csv`
+
+On disk (full 3D): `timestamp, p_x, p_y, p_z [m], q_w, q_x, q_y, q_z, v_x, v_y, v_z [m/s]`
+(EuRoC column names: `p_RS_R_*`, `q_RS_*`, `v_RS_R_*`; bias columns are written as 0).
+
+Loaded as, at each camera time:
+- `R_WB` (N, 3, 3): `quaternion.quat_to_rot(q)`
+- `t_WB` (N, 3): position [m]
+
+Used only for metrics and initialisation (`pose0 = (x, y, psi)` at `t_cam[0]`, body
+height `z0`), never as an estimator input.
+
+## Landmarks: `landmarks0/map.csv`
+
+On disk: all landmarks, fixed for the whole recording, no timestamps.
+
+| Column | Meaning |
+|---|---|
+| `id` | integer, unique in the recording. VERIFY: CARLA's id or our own index |
+| `x, y, z` | position in the world frame [m] |
+| `class` | `TrafficLight`, `TrafficSigns` or `Poles` |
+
+Loaded as:
+- `landmark_map`: `{id: [x, y, z]}`
+- `landmark_class`: `{id: class}`

@@ -1,0 +1,10 @@
+# Vision-only (PnP) baseline on the detected source (vision_only.run_vision_only_detected).
+init:
+  from_ground_truth: true            # pose0: first prior only
+  z0_from_ground_truth: true         # fixed body height used to lift priors to 3D
+# Pixel gate for association (camera.associate without S_pred). PnP has no covariance,
+# so no Mahalanobis gate. Prior: constant velocity from the last two PnP poses.
+association:
+  gate_px: 20.0                      # after a successful frame. PLACEHOLDER: tune from detector error
+  gate_growth_px: 10.0               # added per missed frame in a row
+  max_gap_frames: 20                 # 1 s at 20 Hz; then the baseline is lost (NaN)

@@ -6,5 +6,7 @@ init:
 noise_scale: {imu: 1.0, pixel: 1.0}  # >1 inflates the sensor-config values
 update:
   covariance_form: joseph
-  gating: {enabled: true, chi2_prob: 0.99}   # 2 dof per observation
+  # Mahalanobis gate, also used for association (camera.associate with S_pred):
+  # accept if nu^T S^-1 nu < chi2_2(chi2_prob); 0.99 -> 9.21, 0.95 -> 5.99. 2 dof per observation.
+  gating: {enabled: true, chi2_prob: 0.99}
   min_landmarks_per_frame: 1

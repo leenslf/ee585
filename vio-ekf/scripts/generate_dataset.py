@@ -16,7 +16,7 @@ def main() -> None:
     p.add_argument("--config", required=True)
     p.add_argument("--seed", type=int, default=0)
     p.parse_args()
-    raise NotImplementedError("TODO: call vio.sensors / vio.dataset")
+    raise NotImplementedError("TODO: call vio.imu / vio.camera / vio.dataset")
 
 
 if __name__ == "__main__":

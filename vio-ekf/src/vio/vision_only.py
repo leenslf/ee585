@@ -1,10 +1,16 @@
 """Vision-only PnP baseline.
-All code here is agnostic to the source that produced the data (as long as all landmark ids are known andpresent in the map). 
-For our problem we are solving EKF with known correspondences. (maybe relax that assumption to make this project more challenging later.)
+The PnP code takes frames (t, ids, uv) and does not care which source produced them, as
+long as the ids are in the map. With the detected source, correspondences are NOT known:
+detections are labelled with map ids by association (camera.associate), using this
+baseline's own prior (constant-velocity extrapolation of its last two poses), see
+run_vision_only_detected.
 """
 
 import cv2
 import numpy as np
+
+from .camera import associate, detect_landmarks, visible_landmarks
+from .quaternion import lift_planar_pose, wrap_angle
 
 
 def associate_observations(
@@ -124,7 +130,6 @@ def run_vision_only(
 
     Args:
         frames: [(t [s], ids (K,), uv (K, 2)), ...], one per camera frame
-                (e.g. from sensors.generate_synthetic_landmarks).
         landmark_map, K, R_BC, t_BC: as in estimate_frame.
 
     Returns:
@@ -138,6 +143,142 @@ def run_vision_only(
         if pose is not None:
             poses[k] = pose
     return t, poses
+
+
+def extrapolate_pose(
+    t: float,
+    t_last: float,
+    pose_last: np.ndarray,
+    t_prev: float | None,
+    pose_prev: np.ndarray | None,
+) -> np.ndarray:
+    """Constant-velocity prior: (x, y, psi) at time t from the last two known poses.
+
+    With only one known pose (t_prev None), the prior is that pose (zero velocity).
+    The heading difference is wrapped so a step across +-pi is not read as a full turn.
+    """
+    if t_prev is None or t_last <= t_prev:
+        return pose_last.copy()
+    dt = t_last - t_prev
+    rate = (pose_last - pose_prev) / dt
+    rate[2] = wrap_angle(pose_last[2] - pose_prev[2]) / dt
+    pred = pose_last + rate * (t - t_last)
+    pred[2] = wrap_angle(pred[2])
+    return pred
+
+
+def detect_frame(
+    image: np.ndarray,
+    R_WB: np.ndarray,
+    t_WB: np.ndarray,
+    landmark_map: dict[int, np.ndarray],
+    landmark_class: dict[int, str],
+    K: np.ndarray,
+    R_BC: np.ndarray,
+    t_BC: np.ndarray,
+    width: int,
+    height: int,
+    max_range_m: float,
+    gate_px: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Find landmark objects in one image AND work out which map landmark each one is.
+
+    Steps:
+        1. detect_landmarks:  "traffic light at (110, 70)"
+        2. visible_landmarks: from the guessed pose, "#17 should appear at (108, 72)"
+        3. associate:         closest same-class prediction within gate_px -> "it is #17"
+    Detections that match nothing are dropped.
+
+    Args:
+        image:          (H, W, 3) RGB image.
+        R_WB, t_WB:     guessed vehicle pose (not ground truth).
+        landmark_map:   {id: (3,) position in W [m]}.
+        landmark_class: {id: class}.
+        K, R_BC, t_BC, width, height, max_range_m: camera, see camera.visible_landmarks.
+        gate_px:        max distance between detected and predicted pixel [px].
+
+    Returns:
+        ids: (J,) map id of each matched detection.
+        uv:  (J, 2) its detected pixel [px].
+    """
+    uv_det, cls_det = detect_landmarks(image)
+    ids_pred, uv_pred = visible_landmarks(
+        R_WB, t_WB, landmark_map, K, R_BC, t_BC, width, height, max_range_m
+    )
+    cls_pred = np.array([landmark_class[i] for i in ids_pred], dtype=str)
+    ids = associate(uv_det, cls_det, ids_pred, uv_pred, cls_pred, gate_px)
+    matched = ids >= 0
+    return ids[matched], uv_det[matched]
+
+
+def run_vision_only_detected(
+    t_cam: np.ndarray,
+    images,
+    landmark_map: dict[int, np.ndarray],
+    landmark_class: dict[int, str],
+    K: np.ndarray,
+    R_BC: np.ndarray,
+    t_BC: np.ndarray,
+    width: int,
+    height: int,
+    max_range_m: float,
+    pose0: np.ndarray,
+    z0: float,
+    gate_px: float,
+    gate_growth_px: float,
+    max_gap_frames: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Vision-only trajectory on the detected source, one frame at a time.
+
+    Per frame: extrapolate prior -> detect_frame (detect + associate with a pixel gate)
+    -> estimate_frame (PnP).
+
+    Args:
+        t_cam:          (N,) camera timestamps [s].
+        images:         N RGB images (H, W, 3), in the order of t_cam.
+        landmark_map, landmark_class: {id: (3,) position in W [m]}, {id: class}.
+        K, R_BC, t_BC, width, height, max_range_m: as in camera.visible_landmarks.
+        pose0:          (3,) initial (x, y, psi) from GT at t_cam[0]: the first prior only.
+        z0:             body height [m] used to lift planar priors to 3D.
+        gate_px:        association gate [px] after a successful frame.
+        gate_growth_px: added to the gate for every missed frame in a row, because the
+                        prior gets worse the longer there is no fix.
+        max_gap_frames: after this many missed frames in a row the baseline is lost and
+                        stops; the remaining rows stay NaN.
+
+    Returns:
+        t (N,) [s] and poses (N, 3) rows (x, y, psi), NaN for missed and lost frames,
+        lined up with the input frames like run_vision_only.
+    """
+    t_cam = np.asarray(t_cam, dtype=float)
+    poses = np.full((len(t_cam), 3), np.nan)
+
+    # last two known poses; the GT seed counts as the first one
+    t_last, pose_last = t_cam[0], np.asarray(pose0, dtype=float)
+    t_prev, pose_prev = None, None
+    missed = 0
+
+    for k, (t, image) in enumerate(zip(t_cam, images)):
+        if missed > max_gap_frames:
+            break  # lost
+        prior = extrapolate_pose(t, t_last, pose_last, t_prev, pose_prev)
+        R_WB, t_WB = lift_planar_pose(prior, z0)
+        gate = gate_px + gate_growth_px * missed
+        ids, uv = detect_frame(
+            image, R_WB, t_WB, landmark_map, landmark_class,
+            K, R_BC, t_BC, width, height, max_range_m, gate,
+        )
+        pose = estimate_frame(ids, uv, landmark_map, K, R_BC, t_BC)
+        if pose is None:
+            missed += 1
+            continue
+        poses[k] = pose
+        if t > t_last:  # a PnP pose at the seed's own time replaces the seed
+            t_prev, pose_prev = t_last, pose_last
+        t_last, pose_last = t, np.array(pose)
+        missed = 0
+
+    return t_cam, poses
 
 
 # For plots only (PnP sees pose, not velocity): central differences of (x, y, psi) from

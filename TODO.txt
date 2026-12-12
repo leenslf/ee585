@@ -5,14 +5,16 @@ _10.12.2026_
 Sensors as of now expects the following from dataset: 1. landmark dictionary(id of landmark -> world coords) 2. uv and ids from each frame 3. camera matrix
 - [x] vision_only.py : find landmarks in world & pixel coords, solve PnP,  find car pose in the world, get our interest pose (x, y , heading).
 - [x] frontend.py : deleted this file, added the intended content to sensors.py instead. 
-- [ ] open question: sensors.py detected source section
+- [x] decided: detection method = pretrained detector (e.g. YOLO on COCO). Synthetic source kept in sensors.py but marked unused.
 - [ ] ekf.py :
 - [ ] run.py : 
 - [ ] open question: how will vision only experiment be conducted? 
+- [x] implemented end to end vision stuff, split sensors.py into camera.py and imu.py
 
 *Basel*
-- [ ] sensors.py: imu section.
-- [ ] open question: dataset  
+- [ ] imu.py: implement (moved out of sensors.py).
+- [ ] dataset.py:  check vio-ekf/docs/dataset_format.md. Tell me if
+  anything there doesn't work for you. The IMU is yours to decide.
 
 *Open items*
 -[ ]  open question: metrics and benchmarks

@@ -1,0 +1,6 @@
+Leen:
+map and landmarks 
+landmark classes
+pnp
+detection 
+association criteria, costs for ekf and vision only based methods

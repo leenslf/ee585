@@ -17,6 +17,6 @@ Planned steps:
 6. Convert CARLA's left-handed frame to ours before writing (docs/conventions.md).
 7. Write calibration (intrinsics from FOV/resolution, T_BS extrinsics) to sensor.yaml.
 
-Notes: CARLA's own IMU is not used ; IMU is generated offline in sensors.py.
+Notes: CARLA's own IMU is not used ; IMU is generated offline in imu.py.
 TODO: implement.
 """
