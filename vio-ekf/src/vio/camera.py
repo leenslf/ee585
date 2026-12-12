@@ -18,7 +18,7 @@ Detected source:
         S = H P H^T + R. R is set from the measured detector error since detector errors are not exactly Gaussian.
         ekf.py calls detect_landmarks, then associate with S_pred.
   - vision-only (PnP): Prior = constant-velocity extrapolation of the last two PnP poses, seeded with the initial GT pose;
-    the gate widens with every missed frame. See vision_only.detect_frame.
+    the gate widens with every missed frame. See vision_only.run_vision_only_detected.
 
 """
 

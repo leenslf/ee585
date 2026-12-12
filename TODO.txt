@@ -6,10 +6,11 @@ Sensors as of now expects the following from dataset: 1. landmark dictionary(id 
 - [x] vision_only.py : find landmarks in world & pixel coords, solve PnP,  find car pose in the world, get our interest pose (x, y , heading).
 - [x] frontend.py : deleted this file, added the intended content to sensors.py instead. 
 - [x] decided: detection method = pretrained detector (e.g. YOLO on COCO). Synthetic source kept in sensors.py but marked unused.
-- [ ] ekf.py :
-- [ ] run.py : 
-- [ ] open question: how will vision only experiment be conducted? 
+- [x] run.py : vision only (run_experiment, writes results/<experiment>/<run-id>/vision_only.csv). 
+- [x] decided: vision only experiment = PnP on detected landmarks, associated with its own constant-velocity prior (seeded from GT pose0), plausibility checks on each pose, lost after max_gap_frames. Report ATE with coverage (% frames with a fix).
 - [x] implemented end to end vision stuff, split sensors.py into camera.py and imu.py
+- [ ] ekf.py :
+- [ ] run.py: EKF / IMU-only still to add.
 
 *Basel*
 - [ ] imu.py: implement (moved out of sensors.py).

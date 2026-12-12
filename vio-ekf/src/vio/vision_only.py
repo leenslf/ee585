@@ -1,9 +1,17 @@
-"""Vision-only PnP baseline.
-The PnP code takes frames (t, ids, uv) and does not care which source produced them, as
-long as the ids are in the map. With the detected source, correspondences are NOT known:
-detections are labelled with map ids by association (camera.associate), using this
-baseline's own prior (constant-velocity extrapolation of its last two poses), see
-run_vision_only_detected.
+"""Vision-only PnP baseline on the detected source.
+
+Correspondences are NOT known: detections are labelled with map ids by association
+(camera.associate), using this baseline's own prior. Entry point: run_vision_only_detected.
+
+Per camera frame (sections below follow this order):
+1. Prior        constant-velocity extrapolation of the last two accepted poses
+2. Association  detect landmarks in the image, match them to map ids near the prior
+3. PnP          3D body pose from the matched landmarks
+4. Checks       reject poses a car on the road cannot have
+5. Run          the loop over all frames; a failed step counts as a missed frame
+
+`camera` dicts follow docs/dataset_format.md: K, R_BC, t_BC, width, height, max_range_m.
+`cfg` is config/filter/vision_only_default.yaml.
 """
 
 import cv2
@@ -13,34 +21,86 @@ from .camera import associate, detect_landmarks, visible_landmarks
 from .quaternion import lift_planar_pose, wrap_angle
 
 
-def associate_observations(
-    ids: np.ndarray, uv: np.ndarray, landmark_map: dict[int, np.ndarray]
+# ---------------------------------------------------------------- 1. prior
+
+def extrapolate_pose(
+    t: float,
+    t_last: float,
+    pose_last: np.ndarray,
+    t_prev: float | None,
+    pose_prev: np.ndarray | None,
+) -> np.ndarray:
+    """Constant-velocity prior: (x, y, psi) at time t from the last two known poses.
+
+    With only one known pose (t_prev None), or two at the same time (a PnP pose at the
+    GT seed's own time), the prior is the last pose (zero velocity).
+    The heading difference is wrapped so a step across +-pi is not read as a full turn.
+    """
+    if t_prev is None or t_last <= t_prev:
+        return pose_last.copy()
+    dt = t_last - t_prev
+    rate = (pose_last - pose_prev) / dt
+    rate[2] = wrap_angle(pose_last[2] - pose_prev[2]) / dt
+    pred = pose_last + rate * (t - t_last)
+    pred[2] = wrap_angle(pred[2])
+    return pred
+
+
+# ---------------------------------------------------------------- 2. association
+
+def detect_frame(
+    image: np.ndarray,
+    R_WB: np.ndarray,
+    t_WB: np.ndarray,
+    landmark_map: dict[int, np.ndarray],
+    landmark_class: dict[int, str],
+    camera: dict,
+    gate_px: float,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Pair each observed pixel with its landmark's 3D position (the input PnP needs).
+    """Find landmark objects in one image AND work out which map landmark each one is.
+
+    Steps:
+        1. detect_landmarks:  "traffic light at (110, 70)"
+        2. visible_landmarks: from the guessed pose, "#17 should appear at (108, 72)"
+        3. associate:         closest same-class prediction within gate_px -> "it is #17"
+    Detections that match nothing are dropped.
 
     Args:
-        ids:          (K,) landmark ids observed in this frame.
-        uv:           (K, 2) their pixels [px]; row i belongs to ids[i].
-        landmark_map: {id: (3,) position in W [m]}.
+        image:          (H, W, 3) RGB image.
+        R_WB, t_WB:     guessed vehicle pose (the prior, not ground truth).
+        landmark_map:   {id: (3,) position in W [m]}.
+        landmark_class: {id: class}.
+        camera:         see module docstring.
+        gate_px:        max distance between detected and predicted pixel [px].
 
     Returns:
-        World (J, 3) and camera (J, 2) points.
+        ids: (J,) map id of each matched detection.
+        uv:  (J, 2) its detected pixel [px].
     """
-    known = np.array([i in landmark_map for i in ids], dtype=bool)
-    pts_W = np.array([landmark_map[i] for i in ids[known]]).reshape(-1, 3)
-    return pts_W, uv[known]
+    c = camera
+    uv_det, cls_det = detect_landmarks(image)
+    ids_pred, uv_pred = visible_landmarks(
+        R_WB, t_WB, landmark_map, c["K"], c["R_BC"], c["t_BC"],
+        c["width"], c["height"], c["max_range_m"],
+    )
+    cls_pred = np.array([landmark_class[i] for i in ids_pred], dtype=str)
+    ids = associate(uv_det, cls_det, ids_pred, uv_pred, cls_pred, gate_px)
+    matched = ids >= 0
+    return ids[matched], uv_det[matched]
 
+
+# ---------------------------------------------------------------- 3. PnP
 
 def solve_pnp(
     pts_W: np.ndarray,
     pts_px: np.ndarray,
     K: np.ndarray,
-    reproj_threshold_px: float = 3.0,
+    reproj_threshold_px: float,
 ) -> tuple[np.ndarray, np.ndarray] | None:
     """Camera pose from known 3D points and their pixels (PnP with RANSAC).
 
     Args:
-        pts_W:  (J, 3) landmark positions in the world frame [m] (from associate_observations).
+        pts_W:  (J, 3) landmark positions in the world frame [m].
         pts_px: (J, 2) where they were seen [px].
         K:      (3, 3) camera intrinsics [px].
         reproj_threshold_px: RANSAC inlier threshold: a point counts as an inlier if,
@@ -54,7 +114,7 @@ def solve_pnp(
     """
     if len(pts_W) < 4:
         return None
-    # success bool, W-> C rotation vector, W-> C translation vector, inlier indices, 
+    # success bool, W-> C rotation vector, W-> C translation vector, inlier indices,
     found, rotvec_CW, t_CW, inlier_idx = cv2.solvePnPRansac(
         pts_W.astype(np.float64),
         pts_px.astype(np.float64),
@@ -83,6 +143,29 @@ def camera_to_body_pose(
     return R_WB, t_WB
 
 
+def estimate_body_pose(
+    ids: np.ndarray,
+    uv: np.ndarray,
+    landmark_map: dict[int, np.ndarray],
+    camera: dict,
+    reproj_threshold_px: float,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Full 3D body pose (R_WB, t_WB) from ONE camera frame, or None (gap) if PnP fails.
+
+    Pairs each pixel with its landmark's 3D position, then solve_pnp -> camera_to_body_pose.
+    Kept 3D (not planarized) so the checks can look at height and tilt before trusting it.
+
+    Args:
+        ids: (J,) map ids of the matched detections (from detect_frame, so all in the map).
+        uv:  (J, 2) their pixels [px]; row i belongs to ids[i].
+    """
+    pts_W = np.array([landmark_map[i] for i in ids]).reshape(-1, 3)
+    pnp = solve_pnp(pts_W, uv, camera["K"], reproj_threshold_px)
+    if pnp is None:
+        return None
+    return camera_to_body_pose(*pnp, camera["R_BC"], camera["t_BC"])
+
+
 def planarize_pose(R_WB: np.ndarray, t_WB: np.ndarray) -> tuple[float, float, float]:
     """Reduce a 3D body pose to the planar filter states (x, y, psi).
 
@@ -98,191 +181,126 @@ def planarize_pose(R_WB: np.ndarray, t_WB: np.ndarray) -> tuple[float, float, fl
     return float(t_WB[0]), float(t_WB[1]), float(psi)
 
 
-def estimate_frame(
-    ids: np.ndarray,
-    uv: np.ndarray,
-    landmark_map: dict[int, np.ndarray],
-    K: np.ndarray,
-    R_BC: np.ndarray,
-    t_BC: np.ndarray,
-) -> tuple[float, float, float] | None:
-    """Planar vehicle pose (x, y, psi) from ONE camera frame, or None (gap) if PnP fails.
+# ---------------------------------------------------------------- 4. checks
 
-    associate_observations -> solve_pnp -> camera_to_body_pose -> planarize_pose.
-    """
-    pts_W, pts_px = associate_observations(ids, uv, landmark_map)
-    pnp = solve_pnp(pts_W, pts_px, K)
-    if pnp is None:
-        return None
-    R_CW, t_CW = pnp
-    R_WB, t_WB = camera_to_body_pose(R_CW, t_CW, R_BC, t_BC)
-    return planarize_pose(R_WB, t_WB)
-
-
-def run_vision_only(
-    frames: list[tuple[float, np.ndarray, np.ndarray]],
-    landmark_map: dict[int, np.ndarray],
-    K: np.ndarray,
-    R_BC: np.ndarray,
-    t_BC: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Vision-only trajectory: estimate_frame on every camera frame.
-
-    Args:
-        frames: [(t [s], ids (K,), uv (K, 2)), ...], one per camera frame
-        landmark_map, K, R_BC, t_BC: as in estimate_frame.
-
-    Returns:
-        t (N,) [s] and poses (N, 3) with rows (x, y, psi). A gap frame keeps its
-        time and gets a NaN row, so the output lines up with the input frames.
-    """
-    t = np.array([frame[0] for frame in frames], dtype=float)
-    poses = np.full((len(frames), 3), np.nan)
-    for k, (_, ids, uv) in enumerate(frames):
-        pose = estimate_frame(ids, uv, landmark_map, K, R_BC, t_BC)
-        if pose is not None:
-            poses[k] = pose
-    return t, poses
-
-
-def extrapolate_pose(
-    t: float,
-    t_last: float,
-    pose_last: np.ndarray,
-    t_prev: float | None,
-    pose_prev: np.ndarray | None,
-) -> np.ndarray:
-    """Constant-velocity prior: (x, y, psi) at time t from the last two known poses.
-
-    With only one known pose (t_prev None), the prior is that pose (zero velocity).
-    The heading difference is wrapped so a step across +-pi is not read as a full turn.
-    """
-    if t_prev is None or t_last <= t_prev:
-        return pose_last.copy()
-    dt = t_last - t_prev
-    rate = (pose_last - pose_prev) / dt
-    rate[2] = wrap_angle(pose_last[2] - pose_prev[2]) / dt
-    pred = pose_last + rate * (t - t_last)
-    pred[2] = wrap_angle(pred[2])
-    return pred
-
-
-def detect_frame(
-    image: np.ndarray,
+def plausible_pose(
     R_WB: np.ndarray,
     t_WB: np.ndarray,
-    landmark_map: dict[int, np.ndarray],
-    landmark_class: dict[int, str],
-    K: np.ndarray,
-    R_BC: np.ndarray,
-    t_BC: np.ndarray,
-    width: int,
-    height: int,
-    max_range_m: float,
-    gate_px: float,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Find landmark objects in one image AND work out which map landmark each one is.
+    prior: np.ndarray,
+    z_ref: float,
+    max_height_change_m: float,
+    max_tilt_deg: float,
+    max_prior_dist_m: float,
+    max_prior_heading_deg: float,
+) -> bool:
+    """Reject PnP poses that a car on the road cannot have.
 
-    Steps:
-        1. detect_landmarks:  "traffic light at (110, 70)"
-        2. visible_landmarks: from the guessed pose, "#17 should appear at (108, 72)"
-        3. associate:         closest same-class prediction within gate_px -> "it is #17"
-    Detections that match nothing are dropped.
+    With few points PnP can return a mirrored or otherwise wrong pose that still has
+    a small reprojection error. Accepting one corrupts the next prior, the next
+    association fails, and the baseline gets lost. We know the car is on the ground
+    and moves smoothly, so a pose is accepted only if:
+        |z - z_ref| <= max_height_change_m       z_ref: height of the last accepted pose
+        tilt <= max_tilt_deg                     tilt: angle between body z and world z
+                                                 (roll and pitch together; roads slope)
+        |xy - xy_prior| <= max_prior_dist_m
+        |wrap(psi - psi_prior)| <= max_prior_heading_deg
 
     Args:
-        image:          (H, W, 3) RGB image.
-        R_WB, t_WB:     guessed vehicle pose (not ground truth).
-        landmark_map:   {id: (3,) position in W [m]}.
-        landmark_class: {id: class}.
-        K, R_BC, t_BC, width, height, max_range_m: camera, see camera.visible_landmarks.
-        gate_px:        max distance between detected and predicted pixel [px].
-
-    Returns:
-        ids: (J,) map id of each matched detection.
-        uv:  (J, 2) its detected pixel [px].
+        R_WB, t_WB: (3, 3), (3,) PnP body pose (from estimate_body_pose).
+        prior:      (3,) predicted (x, y, psi) for this frame (extrapolate_pose).
+        z_ref:      reference body height [m].
+        max_*:      thresholds, see above.
     """
-    uv_det, cls_det = detect_landmarks(image)
-    ids_pred, uv_pred = visible_landmarks(
-        R_WB, t_WB, landmark_map, K, R_BC, t_BC, width, height, max_range_m
+    x, y, psi = planarize_pose(R_WB, t_WB)
+    tilt_deg = np.degrees(np.arccos(np.clip(R_WB[2, 2], -1.0, 1.0)))
+    return bool(
+        abs(t_WB[2] - z_ref) <= max_height_change_m
+        and tilt_deg <= max_tilt_deg
+        and np.hypot(x - prior[0], y - prior[1]) <= max_prior_dist_m
+        and abs(np.degrees(wrap_angle(psi - prior[2]))) <= max_prior_heading_deg
     )
-    cls_pred = np.array([landmark_class[i] for i in ids_pred], dtype=str)
-    ids = associate(uv_det, cls_det, ids_pred, uv_pred, cls_pred, gate_px)
-    matched = ids >= 0
-    return ids[matched], uv_det[matched]
 
+
+# ---------------------------------------------------------------- 5. run
 
 def run_vision_only_detected(
     t_cam: np.ndarray,
     images,
     landmark_map: dict[int, np.ndarray],
     landmark_class: dict[int, str],
-    K: np.ndarray,
-    R_BC: np.ndarray,
-    t_BC: np.ndarray,
-    width: int,
-    height: int,
-    max_range_m: float,
+    camera: dict,
+    cfg: dict,
     pose0: np.ndarray,
     z0: float,
-    gate_px: float,
-    gate_growth_px: float,
-    max_gap_frames: int,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Vision-only trajectory on the detected source, one frame at a time.
-
-    Per frame: extrapolate prior -> detect_frame (detect + associate with a pixel gate)
-    -> estimate_frame (PnP).
+    """Vision-only trajectory on the detected source, one frame at a time (steps 1-4).
 
     Args:
         t_cam:          (N,) camera timestamps [s].
         images:         N RGB images (H, W, 3), in the order of t_cam.
         landmark_map, landmark_class: {id: (3,) position in W [m]}, {id: class}.
-        K, R_BC, t_BC, width, height, max_range_m: as in camera.visible_landmarks.
+        camera:         see module docstring.
+        cfg:            vision_only_default.yaml:
+                        association.gate_px, gate_growth_px: pixel gate after a successful
+                            frame, widened per missed frame in a row (the prior gets worse);
+                        association.max_gap_frames: after this many missed frames in a row
+                            the baseline is lost and stops; the remaining rows stay NaN;
+                        pnp.reproj_threshold_px: see solve_pnp;
+                        checks.*: see plausible_pose; max_prior_dist_m is widened by
+                            prior_dist_growth_m per missed frame, like the pixel gate.
         pose0:          (3,) initial (x, y, psi) from GT at t_cam[0]: the first prior only.
-        z0:             body height [m] used to lift planar priors to 3D.
-        gate_px:        association gate [px] after a successful frame.
-        gate_growth_px: added to the gate for every missed frame in a row, because the
-                        prior gets worse the longer there is no fix.
-        max_gap_frames: after this many missed frames in a row the baseline is lost and
-                        stops; the remaining rows stay NaN.
+        z0:             initial body height [m] from GT. Afterwards the height of the last
+                        accepted PnP pose is used (lift of the prior, height check), so
+                        slopes do not break the prior.
 
     Returns:
         t (N,) [s] and poses (N, 3) rows (x, y, psi), NaN for missed and lost frames,
-        lined up with the input frames like run_vision_only.
+        lined up with the input frames.
     """
+    assoc, pnp, chk = cfg["association"], cfg["pnp"], cfg["checks"]
     t_cam = np.asarray(t_cam, dtype=float)
     poses = np.full((len(t_cam), 3), np.nan)
 
-    # last two known poses; the GT seed counts as the first one
+    # State carried between frames: the last two accepted poses (the GT seed counts as
+    # the first), the height of the last one, and how many frames in a row failed.
     t_last, pose_last = t_cam[0], np.asarray(pose0, dtype=float)
     t_prev, pose_prev = None, None
+    z_last = float(z0)
     missed = 0
 
     for k, (t, image) in enumerate(zip(t_cam, images)):
-        if missed > max_gap_frames:
-            break  # lost
+        if missed > assoc["max_gap_frames"]:
+            break  # lost: the remaining rows stay NaN
+
+        # 1. prior
         prior = extrapolate_pose(t, t_last, pose_last, t_prev, pose_prev)
-        R_WB, t_WB = lift_planar_pose(prior, z0)
-        gate = gate_px + gate_growth_px * missed
-        ids, uv = detect_frame(
-            image, R_WB, t_WB, landmark_map, landmark_class,
-            K, R_BC, t_BC, width, height, max_range_m, gate,
+        R_prior, t_prior = lift_planar_pose(prior, z_last)
+
+        # 2. association (the gate widens while frames keep failing)
+        gate = assoc["gate_px"] + assoc["gate_growth_px"] * missed
+        ids, uv = detect_frame(image, R_prior, t_prior, landmark_map, landmark_class, camera, gate)
+
+        # 3. PnP
+        body = estimate_body_pose(ids, uv, landmark_map, camera, pnp["reproj_threshold_px"])
+
+        # 4. checks
+        accepted = body is not None and plausible_pose(
+            *body, prior, z_last,
+            max_height_change_m=chk["max_height_change_m"],
+            max_tilt_deg=chk["max_tilt_deg"],
+            max_prior_dist_m=chk["max_prior_dist_m"] + chk["prior_dist_growth_m"] * missed,
+            max_prior_heading_deg=chk["max_prior_heading_deg"],
         )
-        pose = estimate_frame(ids, uv, landmark_map, K, R_BC, t_BC)
-        if pose is None:
+        if not accepted:
             missed += 1
             continue
-        poses[k] = pose
-        if t > t_last:  # a PnP pose at the seed's own time replaces the seed
-            t_prev, pose_prev = t_last, pose_last
-        t_last, pose_last = t, np.array(pose)
+
+        # accept: record the pose and shift it into the prior's history
+        R_WB, t_WB = body
+        poses[k] = planarize_pose(R_WB, t_WB)
+        z_last = float(t_WB[2])
+        t_prev, pose_prev = t_last, pose_last
+        t_last, pose_last = t, poses[k].copy()
         missed = 0
 
     return t_cam, poses
-
-
-# For plots only (PnP sees pose, not velocity): central differences of (x, y, psi) from
-# run_vision_only -> (N, 3) rows (vx, vy, w); vx, vy rotated into the body frame by psi,
-# w from the wrapped heading difference. NaN at both ends and next to gaps.
-def finite_difference_velocity(t: np.ndarray, poses: np.ndarray) -> np.ndarray: ...
-# implement later? idk???

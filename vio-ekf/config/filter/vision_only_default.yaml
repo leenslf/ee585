@@ -1,10 +1,20 @@
 # Vision-only (PnP) baseline on the detected source (vision_only.run_vision_only_detected).
 init:
   from_ground_truth: true            # pose0: first prior only
-  z0_from_ground_truth: true         # fixed body height used to lift priors to 3D
+  z0_from_ground_truth: true         # initial body height; then the last accepted pose's height
 # Pixel gate for association (camera.associate without S_pred). PnP has no covariance,
 # so no Mahalanobis gate. Prior: constant velocity from the last two PnP poses.
 association:
   gate_px: 20.0                      # after a successful frame. PLACEHOLDER: tune from detector error
   gate_growth_px: 10.0               # added per missed frame in a row
   max_gap_frames: 20                 # 1 s at 20 Hz; then the baseline is lost (NaN)
+pnp:
+  reproj_threshold_px: 3.0           # RANSAC inlier threshold, ~3 sigma_px. PLACEHOLDER: tune from detector error
+# Plausibility checks on each PnP pose (vision_only.plausible_pose); a failure counts as a missed frame.
+# All PLACEHOLDER values: check against the GT trajectory (slopes, speed) once recorded.
+checks:
+  max_height_change_m: 1.0           # |z - z of last accepted pose|
+  max_tilt_deg: 15.0                 # roll + pitch together; Town03 has slopes
+  max_prior_dist_m: 2.0              # xy distance from the constant-velocity prior
+  prior_dist_growth_m: 1.0           # added per missed frame in a row
+  max_prior_heading_deg: 15.0        # |psi - psi_prior|
