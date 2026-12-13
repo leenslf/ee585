@@ -64,3 +64,36 @@ def yaw_from_quat(q: np.ndarray) -> np.ndarray:
     """
     R = quat_to_rot(q)
     return np.arctan2(R[..., 1, 0], R[..., 0, 0])
+
+
+def rpy_deg_to_rot(rpy_deg: list[float] | np.ndarray) -> np.ndarray:
+    """Intrinsic ZYX Euler angles (roll, pitch, yaw) in degrees -> (3, 3) rotation matrix."""
+    r, p, y = np.radians(rpy_deg)
+    cr, sr = np.cos(r), np.sin(r)
+    cp, sp = np.cos(p), np.sin(p)
+    cy, sy = np.cos(y), np.sin(y)
+    return np.array([
+        [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
+        [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
+        [-sp,     cp * sr,                cp * cr],
+    ], dtype=np.float64)
+
+
+def carla_rpy_deg_to_quat(roll_deg: float, pitch_deg: float, yaw_deg: float) -> np.ndarray:
+    """CARLA left-handed (roll, pitch, yaw) [deg] -> right-handed Hamilton [w, x, y, z].
+
+    Per docs/conventions.md: flip y -> roll and yaw negate, pitch keeps its sign.
+    """
+    r = np.radians(-roll_deg)
+    p = np.radians(pitch_deg)
+    y = np.radians(-yaw_deg)
+    cr, sr = np.cos(r * 0.5), np.sin(r * 0.5)
+    cp, sp = np.cos(p * 0.5), np.sin(p * 0.5)
+    cy, sy = np.cos(y * 0.5), np.sin(y * 0.5)
+    q = np.array([
+        cr * cp * cy + sr * sp * sy,
+        sr * cp * cy - cr * sp * sy,
+        cr * sp * cy + sr * cp * sy,
+        cr * cp * sy - sr * sp * cy,
+    ], dtype=np.float64)
+    return q / np.linalg.norm(q)

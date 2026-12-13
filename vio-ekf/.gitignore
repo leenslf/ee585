@@ -21,3 +21,7 @@ reports/**/*.synctex.gz
 .vscode/
 .idea/
 .DS_Store
+
+data/*
+!data/.gitkeep
+*.pt

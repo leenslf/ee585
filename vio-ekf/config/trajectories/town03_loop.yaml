@@ -6,11 +6,13 @@ duration_s: 120
 seed: 0                    # traffic manager / autopilot seed
 ego:
   blueprint: vehicle.tesla.model3
-  driving: route           # route | autopilot
-  spawn_point_index: 0     # index into world.get_map().get_spawn_points()
-  route_spawn_points: [0, 12, 47, 85, 0]   # waypoints by spawn-point index (driving: route)
+  driving: route
+  spawn_point_index: 80
+  route_spawn_points: [80, 12, 47, 85, 80]
   target_speed_kmh: 30
 landmarks:
-  classes: [Poles, TrafficSigns, TrafficLight]   # carla.CityObjectLabel members  # VERIFY: exact enum names in 0.9.15
-  max_count: 200
-  min_spacing_m: 5.0
+  classes: [TrafficLight, TrafficSigns, Poles]
+  max_count: 500
+  min_spacing_m: 2.0
+  speed_diff_pct: 60.0
+  
