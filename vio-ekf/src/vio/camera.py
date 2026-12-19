@@ -2,7 +2,8 @@
 (The IMU model is in imu.py.)
 
 Sections:
-1. Camera model               pose + map -> visible landmarks and pixels (shared by both sources)
+1. Camera model               pose + map -> visible landmarks and pixels (shared by both sources),
+                              and the projection Jacobian (used by the EKF's H). State-agnostic.
 2. Synthetic source (UNUSED)  camera model on the GT pose + Gaussian pixel noise   (source: synthetic)
 3. Detected source            landmarks found in the CARLA RGB images (front end)  (source: detected)
 
@@ -81,6 +82,30 @@ def project_pinhole(pts_C: np.ndarray, K: np.ndarray) -> np.ndarray:
         uv = (pts_C @ K.T)[:, :2] / z
     uv[z[:, 0] <= 0] = np.nan
     return uv
+
+
+def projection_jacobian(p_C: np.ndarray, K: np.ndarray) -> np.ndarray:
+    """Jacobian of project_pinhole for ONE point: how its pixel moves when the point moves.
+
+    Args:
+        p_C: (3,) point in the camera frame (x right, y down, z forward) [m], z > 0.
+        K:   (3, 3) intrinsics, as in project_pinhole.
+
+    Returns:
+        (2, 3) d(u, v) / d(x, y, z) [px/m]:
+            [[fx/z,  0,    -fx x/z^2],
+             [0,     fy/z, -fy y/z^2]]
+        cx, cy drop out (constant offsets). Grows like 1/z: near points move more.
+
+    State-agnostic: an estimator chains it with d p_C / d state to get its own H
+    (ekf.measurement_jacobian).
+    """
+    x, y, z = p_C
+    fx, fy = K[0, 0], K[1, 1]
+    return np.array([
+        [fx / z, 0.0, -fx * x / z**2],
+        [0.0, fy / z, -fy * y / z**2],
+    ])
 
 
 def visible_mask(

@@ -1,7 +1,8 @@
 # EKF settings, planar 6-state model x, y, psi, vx, vy, w (docs/state_definition.md).
 init:
   from_ground_truth: true            # initial state x, y, psi, vx, vy, w
-  sigma: {xy: 0.1, psi_deg: 1.0, vx: 0.1, vy: 0.1, w_deg_s: 1.0}   # vy, w: placeholders, tune
+  # 1-sigma per state, in the state's frame: x, y [m] in W; vx, vy [m/s] and w in B.
+  sigma: {x: 0.1, y: 0.1, psi_deg: 1.0, vx: 0.1, vy: 0.1, w_deg_s: 1.0}   # vy, w: placeholders, tune
   z0_from_ground_truth: true         # fixed body height used to lift the pose to 3D
 noise_scale: {imu: 1.0, pixel: 1.0}  # >1 inflates the sensor-config values
 update:
