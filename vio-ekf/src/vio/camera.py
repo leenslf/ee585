@@ -223,8 +223,9 @@ def detect_candidates(
     """
     model = _load_detector(weights)
     bgr = np.ascontiguousarray(image[..., ::-1])  # ultralytics reads numpy images as BGR
-    result = model.predict(bgr, conf=min_confidence, imgsz=imgsz, verbose=False)[0]
-
+    result = model.predict(
+        bgr, conf=min_confidence, imgsz=imgsz, device=0, verbose=False
+    )[0]
     boxes = result.boxes.xyxy.cpu().numpy().astype(float).reshape(-1, 4)
     coco_names = [result.names[int(c)] for c in result.boxes.cls.cpu().numpy()]
     keep = np.array([name in COCO_TO_MAP_CLASS for name in coco_names], dtype=bool)

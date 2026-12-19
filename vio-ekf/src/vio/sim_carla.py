@@ -2,11 +2,12 @@
 
 import math
 import queue
+import threading
 from pathlib import Path
 
 import carla
+import cv2
 import numpy as np
-from PIL import Image
 import yaml
 
 from .quaternion import carla_rpy_deg_to_quat, rpy_deg_to_rot
@@ -113,7 +114,6 @@ def record_sequence(
 
     vehicle = None
     cam_sensor = None
-    chase_sensor = None
 
     try:
         # 1. Extract & save landmarks
@@ -180,21 +180,24 @@ def record_sequence(
         cam_queue: queue.Queue = queue.Queue()
         cam_sensor.listen(cam_queue.put)
 
-        chase_dir = Path("/tmp/chase_frames")
-        chase_dir.mkdir(parents=True, exist_ok=True)
-        for old_f in chase_dir.glob("*.png"):
-            old_f.unlink()
-        chase_bp = bp_lib.find("sensor.camera.rgb")
-        chase_bp.set_attribute("image_size_x", "640")
-        chase_bp.set_attribute("image_size_y", "360")
-        chase_bp.set_attribute("fov", "90")
-        chase_sensor = world.spawn_actor(
-            chase_bp,
-            carla.Transform(carla.Location(x=-6.0, z=3.0), carla.Rotation(pitch=-12.0)),
-            attach_to=vehicle,
-        )
-        chase_queue: queue.Queue = queue.Queue()
-        chase_sensor.listen(chase_queue.put)
+        # Background PNG writer so disk I/O doesn't stall CARLA ticks
+        save_queue: queue.Queue = queue.Queue()
+
+        def _writer_loop() -> None:
+            while True:
+                item = save_queue.get()
+                if item is None:
+                    save_queue.task_done()
+                    break
+                out_path, raw_bytes = item
+                # CARLA raw_data is BGRA; cv2.imwrite expects BGR directly
+                bgra = np.frombuffer(raw_bytes, dtype=np.uint8).reshape((height, width, 4))
+                cv2.imwrite(str(out_path), bgra[:, :, :3], [cv2.IMWRITE_PNG_COMPRESSION, 1])
+                save_queue.task_done()
+
+        writer_thread = threading.Thread(target=_writer_loop, daemon=True)
+        writer_thread.start()
+
         spectator = world.get_spectator()
 
         # 5. Synchronous recording loop
@@ -219,11 +222,6 @@ def record_sequence(
                 if img.frame == frame:
                     break
 
-            while True:
-                chase_img = chase_queue.get(timeout=5.0)
-                if chase_img.frame == frame:
-                    break
-
             tf = vehicle.get_transform()
             vel = vehicle.get_velocity()
             q_wb = carla_rpy_deg_to_quat(tf.rotation.roll, tf.rotation.pitch, tf.rotation.yaw)
@@ -237,15 +235,16 @@ def record_sequence(
                 chase_loc = tf.transform(carla.Location(x=-6.0, z=3.0))
                 chase_rot = carla.Rotation(pitch=-12.0, yaw=tf.rotation.yaw, roll=0.0)
                 spectator.set_transform(carla.Transform(chase_loc, chase_rot))
+
                 fname = f"{t_ns}.png"
-                bgra = np.frombuffer(img.raw_data, dtype=np.uint8).reshape((height, width, 4))
-                Image.fromarray(bgra[:, :, [2, 1, 0]]).save(cam_data_dir / fname)
+                save_queue.put((cam_data_dir / fname, bytes(img.raw_data)))
                 cam_f.write(f"{t_ns},{fname}\n")
-                c_bgra = np.frombuffer(chase_img.raw_data, dtype=np.uint8).reshape((360, 640, 4))
-                Image.fromarray(c_bgra[:, :, [2, 1, 0]]).save(chase_dir / fname)
 
             if step % int(round(2.0 / dt)) == 0:
                 print(f"  t={step * dt:5.1f}s / {duration_s:.1f}s", flush=True)
+
+        save_queue.put(None)
+        writer_thread.join()
 
         gt_f.close()
         cam_f.close()
@@ -253,7 +252,7 @@ def record_sequence(
 
     finally:
         try:
-            actors_to_destroy = [a for a in (chase_sensor, cam_sensor, vehicle) if a is not None]
+            actors_to_destroy = [a for a in (cam_sensor, vehicle) if a is not None]
             if actors_to_destroy:
                 client.apply_batch_sync([carla.command.DestroyActor(a.id) for a in actors_to_destroy], True)
         except Exception:
