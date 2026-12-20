@@ -1,4 +1,8 @@
-"""CARLA recording: world setup, landmark selection, synchronous recording."""
+"""CARLA recording: world setup, landmark selection, synchronous recording.
+
+Per tick (200 Hz): GT pose/velocity and the CARLA IMU (clean, converted to body frame);
+every cam_stride ticks: one RGB image.
+"""
 
 import math
 import queue
@@ -10,6 +14,7 @@ import cv2
 import numpy as np
 import yaml
 
+from .imu import carla_to_body
 from .quaternion import carla_rpy_deg_to_quat, rpy_deg_to_rot
 
 # Body (x fwd, y left, z up) <- Optical Camera (x right, y down, z fwd)
@@ -72,7 +77,8 @@ def record_sequence(
     cam_data_dir = mav0 / "cam0" / "data"
     gt_dir = mav0 / "state_groundtruth_estimate0"
     lm_dir = mav0 / "landmarks0"
-    for d in (cam_data_dir, gt_dir, lm_dir):
+    imu_dir = mav0 / "imu0"
+    for d in (cam_data_dir, gt_dir, lm_dir, imu_dir):
         d.mkdir(parents=True, exist_ok=True)
 
     client = carla.Client(host, port)
@@ -114,6 +120,7 @@ def record_sequence(
 
     vehicle = None
     cam_sensor = None
+    imu_sensor = None
 
     try:
         # 1. Extract & save landmarks
@@ -180,6 +187,31 @@ def record_sequence(
         cam_queue: queue.Queue = queue.Queue()
         cam_sensor.listen(cam_queue.put)
 
+        # 4b. Attach IMU at the vehicle origin (IMU frame == body frame, same point as GT).
+        # Recorded clean: noise is added per run in vio/imu.add_imu_noise. Default
+        # sensor_tick (0) -> one sample every world tick (200 Hz).
+        imu_bp = bp_lib.find("sensor.other.imu")
+        for attr in (
+            "noise_accel_stddev_x", "noise_accel_stddev_y", "noise_accel_stddev_z",
+            "noise_gyro_stddev_x", "noise_gyro_stddev_y", "noise_gyro_stddev_z",
+            "noise_gyro_bias_x", "noise_gyro_bias_y", "noise_gyro_bias_z",
+        ):
+            if imu_bp.has_attribute(attr):
+                imu_bp.set_attribute(attr, "0.0")
+        imu_sensor = world.spawn_actor(imu_bp, carla.Transform(), attach_to=vehicle)
+        imu_queue: queue.Queue = queue.Queue()
+        imu_sensor.listen(imu_queue.put)
+
+        imu_rate = 1.0 / dt
+        imu_yaml = {
+            "sensor_type": "imu",
+            "comment": "CARLA sensor.other.imu, recorded without noise, converted to body frame "
+                       "(x fwd, y left, z up). Noise is added per run (vio/imu.add_imu_noise).",
+            "rate_hz": float(imu_rate),
+            "T_BS": {"cols": 4, "rows": 4, "data": [float(v) for v in np.eye(4).reshape(-1)]},
+        }
+        (imu_dir / "sensor.yaml").write_text(yaml.safe_dump(imu_yaml, sort_keys=False))
+
         # Background PNG writer so disk I/O doesn't stall CARLA ticks
         save_queue: queue.Queue = queue.Queue()
 
@@ -205,6 +237,11 @@ def record_sequence(
         cam_f = (mav0 / "cam0" / "data.csv").open("w")
         gt_f.write("#timestamp,p_RS_R_x,p_RS_R_y,p_RS_R_z,q_RS_w,q_RS_x,q_RS_y,q_RS_z,v_RS_R_x,v_RS_R_y,v_RS_R_z\n")
         cam_f.write("#timestamp [ns],filename\n")
+        imu_f = (imu_dir / "data.csv").open("w")
+        imu_f.write(
+            "#timestamp [ns],w_RS_S_x [rad s^-1],w_RS_S_y [rad s^-1],w_RS_S_z [rad s^-1],"
+            "a_RS_S_x [m s^-2],a_RS_S_y [m s^-2],a_RS_S_z [m s^-2]\n"
+        )
 
         dt_ns = int(round(dt * 1e9))
         print(
@@ -221,6 +258,17 @@ def record_sequence(
                 img = cam_queue.get(timeout=5.0)
                 if img.frame == frame:
                     break
+
+            while True:
+                imu_meas = imu_queue.get(timeout=5.0)
+                if imu_meas.frame == frame:
+                    break
+            g, a = imu_meas.gyroscope, imu_meas.accelerometer
+            gyro_b, accel_b = carla_to_body([g.x, g.y, g.z], [a.x, a.y, a.z])
+            imu_f.write(
+                f"{t_ns},{gyro_b[0]:.9f},{gyro_b[1]:.9f},{gyro_b[2]:.9f},"
+                f"{accel_b[0]:.9f},{accel_b[1]:.9f},{accel_b[2]:.9f}\n"
+            )
 
             tf = vehicle.get_transform()
             vel = vehicle.get_velocity()
@@ -248,11 +296,12 @@ def record_sequence(
 
         gt_f.close()
         cam_f.close()
+        imu_f.close()
         print(f"Recording complete -> {mav0}", flush=True)
 
     finally:
         try:
-            actors_to_destroy = [a for a in (cam_sensor, vehicle) if a is not None]
+            actors_to_destroy = [a for a in (imu_sensor, cam_sensor, vehicle) if a is not None]
             if actors_to_destroy:
                 client.apply_batch_sync([carla.command.DestroyActor(a.id) for a in actors_to_destroy], True)
         except Exception:
@@ -263,4 +312,5 @@ def record_sequence(
         except Exception:
             pass
         cam_sensor = None
+        imu_sensor = None
         vehicle = None

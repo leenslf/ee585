@@ -1,13 +1,15 @@
-# Sensor rig: IMU noise model (generated offline) + camera. Units: SI, pixels.
-# The filter uses IMU a_x, a_y (body specific force) and w_z (yaw rate); inputs vs updates is
-# OPEN (docs/state_definition.md).
+# Sensor rig: IMU + camera. Units: SI, pixels.
+# IMU: CARLA sensor.other.imu, recorded clean (CARLA noise attributes = 0) at every tick;
+# the noise below is added per run by vio/imu.add_imu_noise (seeded per Monte Carlo run).
 imu:
-  rate_hz: 200
+  rate_hz: 200                            # = 1 / trajectory sim_step_s (one sample per tick)
   # Continuous-time white-noise densities (ADIS16448-like, same as EuRoC imu0/sensor.yaml).
-  # No bias is simulated or estimated (docs/state_definition.md).
   gyroscope_noise_density: 1.6968e-04     # rad/s/sqrt(Hz)
   accelerometer_noise_density: 2.0e-03    # m/s^2/sqrt(Hz)
-  T_BS: identity                          # IMU frame == body frame
+  # Constant bias per body axis (x, y, z): simulated, NOT estimated by the filter.
+  gyroscope_bias: [0.005, -0.005, 0.005]  # rad/s
+  accelerometer_bias: [0.05, -0.05, 0.05] # m/s^2
+  T_BS: identity                          # IMU at the vehicle origin: IMU frame == body frame
 
 camera:
   rate_hz: 20

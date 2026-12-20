@@ -20,10 +20,19 @@ Each file below says what is on disk and what the loader turns it into. Every ru
 
 ## IMU: `imu0/data.csv`
 
-On disk: `timestamp, w_x, w_y, w_z [rad/s], a_x, a_y, a_z [m/s²]` (body frame, no bias).
-The filter uses `a_x`, `a_y`, `w_z`.
+On disk: `timestamp, w_x, w_y, w_z [rad/s], a_x, a_y, a_z [m/s²]`, one row per simulator
+tick (200 Hz, same timestamps as the GT). Recorded from CARLA's `sensor.other.imu` at the
+vehicle origin with CARLA's noise switched off, and converted to our body frame
+(x fwd, y left, z up) before writing (`vio/imu.carla_to_body`). The accelerometer is
+specific force (gravity included: ~+9.81 on z at rest). `sensor.yaml` has `rate_hz` and
+`T_BS` (identity). Check a new recording with `scripts/check_carla_imu.py`.
 
-Loaded as: not decided yet (Basel).
+Loaded as (clean, as on disk):
+- `t_imu` (N,): IMU times [s]
+- `gyro` (N, 3), `accel` (N, 3)
+
+Noise and bias are NOT on disk: each run adds them with `vio/imu.add_imu_noise`
+(densities and biases from `config/sensors/*.yaml`, rng seeded per Monte Carlo run).
 
 ## Camera: `cam0/data.csv`, `cam0/sensor.yaml`
 

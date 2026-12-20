@@ -14,7 +14,7 @@
 ## Frames
 | Frame | Definition |
 |---|---|
-| W (world) | right-handed, z up, gravity `[0, 0, -9.81]` (used only to generate IMU data) |
+| W (world) | right-handed, z up, gravity `[0, 0, -9.81]` |
 | B (body) | IMU frame: x forward, y left, z up |
 | C (camera) | optical: x right, y down, z forward |
 
