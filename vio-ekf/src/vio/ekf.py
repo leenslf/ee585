@@ -1,9 +1,10 @@
-"""EKF on the planar 6-state model. State and process model: vehicle_model.py.
+"""EKF on the 9-state model (docs/state_definition.md). State and process model: vehicle_model.py.
+The IMU drives predict; the camera is the only update.
 
 1. init                 x0, P0
 2. measurement model    h(x), H for one landmark pixel
 3. generic EKF steps    predict, gate, update
-4. sensor updates       camera, IMU (build nu, H, R, call update)
+4. sensor update        camera (build nu, H, R, call update)
 5. run                  the loop
 
 important note: none of this is set in stone. it was arbitrarily AI genrated and not proof read yet. 
@@ -12,17 +13,27 @@ important note: none of this is set in stone. it was arbitrarily AI genrated and
 import numpy as np
 
 from vio.camera import project_pinhole, projection_jacobian, world_to_camera
-from vio.quaternion import lift_planar_pose, wrap_angle
-from vio.vehicle_model import N_STATES, PSI, X, Y, process_jacobians, process_model, process_noise
+from vio.quaternion import euler_to_rot_derivatives
+from vio.vehicle_model import (
+    ATT, N_STATES, POS, pose_from_state, process_jacobians, process_model, process_noise,
+)
+
+
+def _wrap_angles(x: np.ndarray) -> np.ndarray:
+    """Copy of x with roll, pitch, yaw wrapped to (-pi, pi]."""
+    x = np.array(x, dtype=float)
+    x[ATT] = np.arctan2(np.sin(x[ATT]), np.cos(x[ATT]))
+    return x
 
 
 # ---------------------------------------------------------------- 1. init
 
-SIGMA_KEYS = ("x", "y", "psi_deg", "vx", "vy", "w_deg_s")
+SIGMA_KEYS = ("p", "v", "roll_deg", "pitch_deg", "yaw_deg")
 
 
 def init_state(x0: np.ndarray, sigma: dict[str, float]) -> tuple[np.ndarray, np.ndarray]:
-    """Initial state (psi wrapped) and diagonal P from ekf_default.yaml init.sigma."""
+    """Initial state (angles wrapped) and diagonal P from ekf_default.yaml init.sigma.
+    p, v: one std for all three axes."""
     x0 = np.asarray(x0, dtype=float)
     if x0.shape != (N_STATES,):
         raise ValueError(f"x0 must have shape ({N_STATES},), got {x0.shape}")
@@ -31,70 +42,64 @@ def init_state(x0: np.ndarray, sigma: dict[str, float]) -> tuple[np.ndarray, np.
         raise KeyError(f"init.sigma is missing {missing}")
 
     std = np.array([
-        sigma["x"],
-        sigma["y"],
-        np.deg2rad(sigma["psi_deg"]),
-        sigma["vx"],
-        sigma["vy"],
-        np.deg2rad(sigma["w_deg_s"]),
+        *[sigma["p"]] * 3,
+        *[sigma["v"]] * 3,
+        np.deg2rad(sigma["roll_deg"]),
+        np.deg2rad(sigma["pitch_deg"]),
+        np.deg2rad(sigma["yaw_deg"]),
     ], dtype=float)
     if np.any(std <= 0):
         raise ValueError("init sigmas must be positive (P must be positive definite)")
 
-    x = x0.copy()
-    x[PSI] = wrap_angle(x[PSI])
-    return x, np.diag(std**2)
+    return _wrap_angles(x0), np.diag(std**2)
 
 
 # ---------------------------------------------------------------- 2. measurement model (camera)
 
-def _landmark_in_camera(x: np.ndarray, l_W: np.ndarray, camera: dict, z0: float) -> np.ndarray:
-    """l_C (3,): landmark in the camera frame, seen from the planar pose in x."""
-    R_WB, t_WB = lift_planar_pose(x[[X, Y, PSI]], z0)
+def _landmark_in_camera(x: np.ndarray, l_W: np.ndarray, camera: dict) -> np.ndarray:
+    """l_C (3,): landmark in the camera frame, seen from the pose in x."""
+    R_WB, t_WB = pose_from_state(x)
     return world_to_camera(np.atleast_2d(l_W), R_WB, t_WB, camera["R_BC"], camera["t_BC"])[0]
 
 
-def measurement_model(x: np.ndarray, l_W: np.ndarray, camera: dict, z0: float) -> np.ndarray:
-    """h(x): predicted pixel (2,) of landmark l_W (lift pose, world_to_camera, project_pinhole).
+def measurement_model(x: np.ndarray, l_W: np.ndarray, camera: dict) -> np.ndarray:
+    """h(x): predicted pixel (2,) of landmark l_W (world_to_camera, project_pinhole).
     NaN if the landmark is behind the camera."""
-    l_C = _landmark_in_camera(x, l_W, camera, z0)
+    l_C = _landmark_in_camera(x, l_W, camera)
     return project_pinhole(l_C[None, :], camera["K"])[0]
 
 
-def measurement_jacobian(x: np.ndarray, l_W: np.ndarray, camera: dict, z0: float) -> np.ndarray:
-    """H (2, 6) = projection_jacobian @ d l_C / d(x, y, psi); zero in vx, vy, w columns.
+def measurement_jacobian(x: np.ndarray, l_W: np.ndarray, camera: dict) -> np.ndarray:
+    """H (2, 9) = projection_jacobian @ d l_C / dx; zero in the velocity columns.
 
-    l_C = R_BC^T (R_z(psi)^T (l_W - p) - t_BC),  p = [x, y, z0]:
-        d l_C / d(x, y) = -R_BC^T R_z(psi)^T [e_x e_y]
-        d l_C / d psi   =  R_BC^T (d R_z(psi)^T / d psi) (l_W - p)
+    l_C = R_BC^T (R_WB^T (l_W - p) - t_BC):
+        d l_C / d p     = -R_BC^T R_WB^T
+        d l_C / d angle =  R_BC^T (dR_WB / d angle)^T (l_W - p)   for roll, pitch, yaw
     Only valid for landmarks in front of the camera (l_C z > 0).
     """
     R_BC = camera["R_BC"]
-    psi = x[PSI]
-    c, s = np.cos(psi), np.sin(psi)
-    Rt = np.array([[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]])          # R_z(psi)^T
-    dRt = np.array([[-s, c, 0.0], [-c, -s, 0.0], [0.0, 0.0, 0.0]])       # d R_z(psi)^T / d psi
-    d = np.asarray(l_W, dtype=float) - np.array([x[X], x[Y], z0])
+    R_WB, p = pose_from_state(x)
+    d = np.asarray(l_W, dtype=float) - p
 
     dlC = np.zeros((3, N_STATES))
-    dlC[:, [X, Y]] = -R_BC.T @ Rt[:, :2]
-    dlC[:, PSI] = R_BC.T @ dRt @ d
+    dlC[:, POS] = -R_BC.T @ R_WB.T
+    dlC[:, ATT] = np.column_stack([R_BC.T @ dR.T @ d for dR in euler_to_rot_derivatives(*x[ATT])])
 
-    l_C = _landmark_in_camera(x, l_W, camera, z0)
+    l_C = _landmark_in_camera(x, l_W, camera)
     return projection_jacobian(l_C, camera["K"]) @ dlC
 
 
 # ---------------------------------------------------------------- 3. generic EKF steps
 
 def predict(
-    x: np.ndarray, P: np.ndarray, u: np.ndarray | None, dt: float, cfg: dict
+    x: np.ndarray, P: np.ndarray, u: np.ndarray, dt: float, imu_cfg: dict, noise_scale: float = 1.0
 ) -> tuple[np.ndarray, np.ndarray]:
     """x <- f(x, u, dt), P <- F P F^T + G Q_d G^T (all from vehicle_model).
-    Jacobians are evaluated at the prior x."""
+    u: one IMU sample [w (3), f (3)]. imu_cfg: `imu` block of the sensor config;
+    noise_scale: noise_scale.imu. Jacobians are evaluated at the prior x."""
     F, G = process_jacobians(x, u, dt)
-    Q_d = process_noise(dt, cfg)
-    x_new = np.array(process_model(x, u, dt), dtype=float)
-    x_new[PSI] = wrap_angle(x_new[PSI])
+    Q_d = process_noise(dt, imu_cfg, noise_scale)
+    x_new = process_model(x, u, dt)                 # angles already wrapped
     P_new = F @ P @ F.T + G @ Q_d @ G.T
     return x_new, 0.5 * (P_new + P_new.T)
 
@@ -108,11 +113,10 @@ def mahalanobis_gate(nu: np.ndarray, S: np.ndarray, threshold: float) -> tuple[f
 def update(
     x: np.ndarray, P: np.ndarray, nu: np.ndarray, H: np.ndarray, R: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Kalman update with Joseph-form P; wraps psi, keeps P symmetric."""
+    """Kalman update with Joseph-form P; wraps the angles, keeps P symmetric."""
     S = H @ P @ H.T + R
     K = np.linalg.solve(S, H @ P).T              # K = P H^T S^-1 (S, P symmetric)
-    x_new = x + K @ nu
-    x_new[PSI] = wrap_angle(x_new[PSI])
+    x_new = _wrap_angles(x + K @ nu)
     I_KH = np.eye(len(x)) - K @ H
     P_new = I_KH @ P @ I_KH.T + K @ R @ K.T
     return x_new, 0.5 * (P_new + P_new.T)
@@ -124,7 +128,7 @@ def chi2_2dof_threshold(prob: float) -> float:
     return float(-2.0 * np.log(1.0 - prob))
 
 
-# ---------------------------------------------------------------- 4. sensor updates
+# ---------------------------------------------------------------- 4. sensor update
 
 def camera_update(
     x: np.ndarray,
@@ -133,7 +137,6 @@ def camera_update(
     uv: np.ndarray,
     landmark_map: dict[int, np.ndarray],
     camera: dict,
-    z0: float,
     sigma_px: float,
     cfg: dict,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -146,10 +149,10 @@ def camera_update(
     nus, Hs, nis = [], [], []
     for lm_id, z in zip(ids, uv):
         l_W = landmark_map[int(lm_id)]
-        z_hat = measurement_model(x, l_W, camera, z0)
+        z_hat = measurement_model(x, l_W, camera)
         if not np.all(np.isfinite(z_hat)):          # behind the camera
             continue
-        H_j = measurement_jacobian(x, l_W, camera, z0)
+        H_j = measurement_jacobian(x, l_W, camera)
         nu_j = np.asarray(z, dtype=float) - z_hat
         d2, ok = mahalanobis_gate(nu_j, H_j @ P @ H_j.T + R_j, threshold)
         if ok:
@@ -167,13 +170,6 @@ def camera_update(
     return x, P, np.array(nis)
 
 
-def imu_update(
-    x: np.ndarray, P: np.ndarray, imu: np.ndarray, cfg: dict
-) -> tuple[np.ndarray, np.ndarray]:
-    """IMU update. OPEN: gyro only (option A) or a_x, a_y, w_z (option B)."""
-    raise NotImplementedError("IMU update is OPEN: IMU as input (A) or update (B)")
-
-
 # ---------------------------------------------------------------- 5. run
 
 def run_ekf(
@@ -186,8 +182,7 @@ def run_ekf(
     camera: dict,
     cfg: dict,
     x0: np.ndarray,
-    z0: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Predict at IMU rate; per frame detect, associate (S_pred), camera_update.
-    Returns t (T,), states (T, 6), covariances (T, 6, 6)."""
+    """Predict at IMU rate (imu: (N, 6) [w, f]); per frame detect, associate (S_pred),
+    camera_update. Returns t (T,), states (T, 9), covariances (T, 9, 9). TODO."""
     raise NotImplementedError
